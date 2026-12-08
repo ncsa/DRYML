@@ -295,6 +295,8 @@ def test_store_payload_corruption_is_detected_before_live_reuse(repo):
 
 
 def test_core_failed_restore_invalidates_live_access_and_fresh_load_recovers(repo, monkeypatch):
+    from dryml.numpy import repeat_array
+
     points = NumpyArray((2,), "int32", repo=repo)
     points.array = np.asarray([1, 2], dtype="int32")
     saved = points.save(repo=repo)
@@ -310,6 +312,8 @@ def test_core_failed_restore_invalidates_live_access_and_fresh_load_recovers(rep
         _ = points.array
     with pytest.raises(RuntimeError, match="invalidated"):
         points.array = np.asarray([5, 6], dtype="int32")
+    with pytest.raises(RuntimeError, match="invalidated"):
+        next(repeat_array(points))
     recovered = repo.load_state_ref(saved, reuse_live="never", cache="none")
     np.testing.assert_array_equal(recovered.array, [1, 2])
 
@@ -319,10 +323,159 @@ def test_numpy_adapters_keep_container_export_lazy_without_optional_frameworks()
 import sys
 import dryml.numpy as backend
 assert 'NumpyArray' in dir(backend)
+assert 'repeat_array' in dir(backend)
+assert 'repeat_array' in backend.__all__
 assert 'dryml.numpy.array' not in sys.modules
-from dryml.numpy import NumpyArray
+from dryml.numpy import NumpyArray, repeat_array
 from dryml.core import Serializable
 assert issubclass(NumpyArray, Serializable)
+assert callable(repeat_array)
 assert not {'torch', 'tensorflow', 'jax', 'ray', 'sqlite3'}.intersection(sys.modules)
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=15)
+
+
+def test_repeat_array_captures_once_lazily_and_reuses_readonly_storage(
+    repo, monkeypatch,
+):
+    from dryml.numpy import repeat_array
+
+    points = NumpyArray((2, 3), "float32", repo=repo)
+    array_property = NumpyArray.array
+    reads = []
+
+    def read(source):
+        reads.append(source)
+        return array_property.fget(source)
+
+    monkeypatch.setattr(
+        NumpyArray, "array", property(read, array_property.fset),
+    )
+    first = repeat_array(points)
+    delayed = repeat_array(points)
+    assert first is not delayed and iter(first) is first
+    assert reads == []
+    points.array = np.ones((2, 3), dtype="float32")
+    captured = next(first)
+    assert reads == [points]
+    assert not captured.flags.writeable
+    assert np.shares_memory(captured, array_property.fget(points))
+    with pytest.raises(ValueError):
+        captured[0, 0] = -1
+    with pytest.raises(ValueError):
+        captured.setflags(write=True)
+    points.array = np.full((2, 3), 2, dtype="float32")
+    assert next(first) is captured
+    np.testing.assert_array_equal(captured, np.ones((2, 3), dtype="float32"))
+    assert reads == [points]
+    replacement = next(delayed)
+    assert reads == [points, points]
+    assert next(delayed) is replacement
+    assert not np.shares_memory(captured, replacement)
+    np.testing.assert_array_equal(
+        replacement, np.full((2, 3), 2, dtype="float32"),
+    )
+    later = repeat_array(points)
+    assert np.shares_memory(next(later), replacement)
+    first.close()
+    delayed.close()
+    later.close()
+
+
+def test_repeat_array_rejects_noncontainers_on_first_advancement():
+    from dryml.numpy import repeat_array
+
+    for invalid in (None, [1, 2], np.zeros((2,), dtype="float32")):
+        values = repeat_array(invalid)
+        with pytest.raises(TypeError, match="repeat_array.*NumpyArray"):
+            next(values)
+
+
+@pytest.mark.parametrize("shape", ((), (0, 3)))
+def test_repeat_array_yields_complete_scalar_and_empty_arrays_indefinitely(
+    repo, shape,
+):
+    from dryml.numpy import repeat_array
+
+    points = NumpyArray(shape, "float32", repo=repo)
+    values = repeat_array(points)
+    first = next(values)
+    assert first.shape == shape and first.dtype == np.dtype("float32")
+    assert not first.flags.writeable
+    assert next(values) is first and next(values) is first
+    values.close()
+
+
+def test_repeat_array_generator_dataset_zips_with_finite_geometry(repo):
+    from dryml.core.cardinality import Cardinality
+    from dryml.core.tensor_spec import TensorSpec
+    from dryml.data import ArrayDataset, GeneratorDataset, Zip
+    from dryml.numpy import repeat_array
+
+    points = NumpyArray((2, 3), "float32", repo=repo)
+    points.array = np.arange(6, dtype="float32").reshape(2, 3)
+    probes = GeneratorDataset(
+        repeat_array, points, cardinality=Cardinality.INFINITE,
+        spec=TensorSpec("float32", shape=(2, 3), backend="numpy"), repo=repo,
+    )
+    assert probes.factory_args == (points,)
+    assert not probes.spec.batched
+    assert probes.yield_cardinality() == Cardinality.INFINITE
+    geometries = np.arange(12, dtype="float32").reshape(2, 2, 3)
+    paired = Zip(ArrayDataset(geometries, repo=repo), probes, repo=repo)
+    assert paired.yield_cardinality() == Cardinality.finite(2)
+    for _ in range(2):
+        rows = list(paired)
+        assert len(rows) == 2
+        assert rows[0][1] is rows[1][1]
+        assert not rows[0][1].flags.writeable
+        for _, repeated in rows:
+            np.testing.assert_array_equal(repeated, points.array)
+        np.testing.assert_array_equal(
+            np.stack([row[0] for row in rows]), geometries,
+        )
+
+
+def test_repeat_array_generator_dataset_persists_numpyarray_dependency(
+    repo, tmp_path,
+):
+    from dryml.core.cardinality import Cardinality
+    from dryml.core.tensor_spec import TensorSpec
+    from dryml.data import GeneratorDataset
+    from dryml.numpy import repeat_array
+
+    points = NumpyArray((2, 3), "float32", repo=repo)
+    expected = np.arange(6, dtype="float32").reshape(2, 3)
+    points.array = expected
+    dataset = GeneratorDataset(
+        repeat_array, points, cardinality=Cardinality.INFINITE,
+        spec=TensorSpec("float32", shape=(2, 3), backend="numpy"), repo=repo,
+    )
+    saved = dataset.save(repo=repo)
+    dependency, = saved.parameters["factory_args"]
+    assert dependency.recipe_equal(
+        NumpyArray.defn(shape=(2, 3), dtype="float32").concretize(),
+    )
+    assert dependency.object_id == points.object_id
+    assert dict(dependency.parameters) == {"shape": (2, 3), "dtype": "float32"}
+    assert Path(
+        repo.default_store.state_data_path(dependency.state.key), "array.npy",
+    ).is_file()
+    points.array = np.full((2, 3), -1, dtype="float32")
+    reader = Repo(DirStore(tmp_path / "store", query_index="none"))
+    try:
+        restored = reader.load_state_ref(
+            saved, reuse_live="never", cache="none",
+        )
+        assert restored.gen_factory is repeat_array
+        restored_points, = restored.factory_args
+        assert isinstance(restored_points, NumpyArray)
+        assert restored_points is not points
+        assert restored_points.object_id == points.object_id
+        with restored.iterator() as values:
+            first = next(values)
+            np.testing.assert_array_equal(first, expected)
+            assert next(values) is first
+            assert not first.flags.writeable
+    finally:
+        reader.close(flush=False)

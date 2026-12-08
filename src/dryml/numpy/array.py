@@ -1,9 +1,15 @@
-"""A mutable-by-replacement NumPy payload with an array-free DRYML definition."""
+"""Array-free payload definitions and lazy repeated read-only NumPy content.
+
+NumpyArray owns mutable-by-replacement Serializable state. repeat_array exposes
+one captured view indefinitely for use as a GeneratorDataset factory, without
+importing the data package or copying payload bytes.
+"""
 
 from __future__ import annotations
 
 import inspect
 import os
+from collections.abc import Generator
 
 import numpy as np
 
@@ -219,6 +225,38 @@ class NumpyArray(Serializable):
         self._install_array(value)
 
 
+def repeat_array(source: NumpyArray) -> Generator[np.ndarray, None, None]:
+    """Yield a container's whole read-only ndarray indefinitely without copies.
+
+    Args:
+        source: NumpyArray retained as an explicit GeneratorDataset factory
+            argument, rather than passing its extracted ndarray into a recipe.
+
+    Returns:
+        A fresh generator capturing ``source.array`` on its first next().
+        Every yield reuses the same read-only ndarray view, including for
+        scalar and empty arrays. Replacement after capture leaves this
+        generator's content unchanged; later captures see the replacement.
+
+    Raises:
+        TypeError: On first advancement if source is not a NumpyArray.
+        RuntimeError: On first advancement if source was invalidated by failed
+            restoration; the array property's error propagates unchanged.
+
+    Side Effects:
+        First advancement allocates only a small view, not a payload copy. No
+        Store IO, mutation, or managed computation occurs. Keep dependency
+        content stable during dataset traversal and preparation, which do not
+        snapshot mutable payload bindings. Retain exact saved references for
+        persistence.
+    """
+    if not isinstance(source, NumpyArray):
+        raise TypeError("repeat_array source must be a NumpyArray.")
+    array = source.array
+    while True:
+        yield array
+
+
 def _check_codec(codec: str) -> None:
     """Reject codec changes before performing payload IO."""
     if codec != _CODEC:
@@ -280,4 +318,4 @@ def _normalize_shape(value, *, symbolic=False):
     return tuple(dimensions)
 
 
-__all__ = ["NumpyArray"]
+__all__ = ["NumpyArray", "repeat_array"]

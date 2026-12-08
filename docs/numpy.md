@@ -50,6 +50,58 @@ Passing the extracted ndarray as an ordinary constructor argument would instead
 snapshot its bytes into that recipe's definition. Separate `NumpyArray` instances
 have separate ObjectIds even when their shape/dtype definitions agree.
 
+## Repeat A Point Set Alongside Geometry
+
+`dryml.numpy.repeat_array(source: NumpyArray)` returns an independent Python
+generator of `numpy.ndarray` values. It yields the **whole array**, not successive
+rows, indefinitely, including when the array is empty or scalar. Use it as the
+existing `GeneratorDataset` factory, with the container as an explicit argument:
+
+```python
+from dryml.core.cardinality import Cardinality
+from dryml.core.tensor_spec import TensorSpec
+from dryml.data import ArrayDataset, GeneratorDataset, Zip
+from dryml.numpy import repeat_array
+
+# Continue in the active Repo scope above, with the populated points container.
+probes = GeneratorDataset(
+    repeat_array, points,
+    cardinality=Cardinality.INFINITE,
+    spec=TensorSpec('float32', shape=(1024, 3), backend='numpy'),
+)
+geometry_dataset = ArrayDataset(np.zeros((4, 8, 3), dtype='float32'))
+paired = Zip(geometry_dataset, probes)
+for geometry, xyz in paired:
+    assert geometry.shape == (8, 3)
+    assert xyz.shape == (1024, 3)
+    assert not xyz.flags.writeable
+
+probes_ref = probes.save()
+restored_probes = repo.load_state_ref(probes_ref)
+```
+
+Zip stops at the finite geometry dataset's end. The explicit spec describes one
+unbatched point-set element; its leading dimension is not a Dataset batch axis.
+An explicit spec also avoids sampling the generator during construction.
+
+Calling `repeat_array` does not read content. Its first `next()` validates the
+source and reads `source.array` exactly once, allocating only a small read-only
+view and copying no payload bytes. Every subsequent yield returns that same view.
+Replacing `source.array` after the first yield does not change the captured view;
+independent generators first advanced afterward see the replacement. Noncontainer
+sources raise a clear `TypeError` on first advancement. A failed-restore
+invalidation propagates the array property's `RuntimeError` at that same boundary.
+The helper performs no IO, mutation, or managed computation.
+
+Keep dependency content stable during dataset traversal **and preparation**.
+Preparation retains payload bindings, not snapshots of mutable content; this
+helper adds no mutation coordination. Retain exact saved references such as
+`probes_ref` (and `points_ref` when saving points separately) to restore the
+recorded content. Passing `points`, rather than `points.array` or a closure over
+that extracted array, keeps the payload in a `NumpyArray` dependency with its own
+saved state instead of raw array bytes in the Dataset constructor definition.
+The helper and container exports are lazy and do not import optional frameworks.
+
 ## Search By Shape And Dtype
 
 ```python

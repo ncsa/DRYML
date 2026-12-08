@@ -1,9 +1,10 @@
 """NumPy dtype/spec adapters, packed ragged values and lazy payload exports.
 
 Adapter registration does not load the Serializable container. Accessing
-NumpyArray imports its class declaration without allocating content or reading
-Store state. RaggedTensor is a lightweight NumPy value; optional tensor frameworks
-remain behind their own boundaries.
+NumpyArray or repeat_array lazily imports the payload module without allocating
+content or reading Store state. repeat_array is a generator factory for whole
+read-only array content, not a Dataset class. RaggedTensor is a lightweight
+NumPy value; optional tensor frameworks remain behind their own boundaries.
 """
 
 # Check we have the right context
@@ -36,11 +37,15 @@ _install()
 
 
 def __getattr__(name):
-    """Resolve NumpyArray lazily, or raise AttributeError for unknown exports."""
+    """Resolve payload exports lazily; unknown names raise AttributeError."""
     if name == "NumpyArray":
         from .array import NumpyArray
         globals()[name] = NumpyArray
         return NumpyArray
+    if name == "repeat_array":
+        from .array import repeat_array
+        globals()[name] = repeat_array
+        return repeat_array
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -49,4 +54,6 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
-__all__ = ["dtype", "as_tensor_spec", "NumpyArray", "RaggedTensor"]
+__all__ = [
+    "dtype", "as_tensor_spec", "NumpyArray", "repeat_array", "RaggedTensor",
+]
