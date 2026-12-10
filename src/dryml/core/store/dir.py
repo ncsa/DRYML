@@ -2197,6 +2197,7 @@ class DirStore(Store):
             raise StoreAuthorityError("Node metadata target/scope does not match authority address.")
 
     def _holds_node_metadata(self, target, scope=None):
+        """Prove exact holder authority, using closure membership for unidentified roots."""
         scope, digest = self._node_metadata_address(target, scope)
         if scope in {"current_state", "capture"}:
             node = self.read_node(digest, kind="saved")
@@ -2206,7 +2207,7 @@ class DirStore(Store):
                 raise StoreAuthorityError("Saved metadata target has incompatible exact authority.")
             return True
         if target.object_id is None:
-            return self.query().object_refs().sel(target.object_view()).exists()
+            return self.query()._exact_object_projection(target).exists()
         anchor = self.read_declaration_anchor(target.object_id)
         if anchor is None:
             return False

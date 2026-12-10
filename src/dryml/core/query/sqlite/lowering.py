@@ -273,6 +273,15 @@ def _store_discovery_relation(query, *, scan_admission=None, class_seek=False):
         elif restriction.kind == "object_id":
             from ...definition import Definition
             relations.append(node_relation(Definition().with_identity(restriction.value)))
+        elif restriction.kind == "exact_object_projection":
+            # Object projections already have a graph-exact digest in discovery.
+            # Seek the existing kind/digest index, not the unindexed named-view
+            # object_digest field, and retain exact authority residual validation.
+            # The literal family predicate admits this partial physical index.
+            terms.extend(("p.family='discovery'",
+                          field("p", "key_kind") + "='object_ref'",
+                          field("p", "digest") + "=?"))
+            params.append(restriction.value.exact_digest())
     if relations:
         relation_sql = " INTERSECT ".join("SELECT node FROM " + relation for relation in relations)
         terms.append(field("p", "fact") + " IN (WITH RECURSIVE " + ",".join(ctes) + " " + relation_sql + ")")
@@ -280,7 +289,9 @@ def _store_discovery_relation(query, *, scan_admission=None, class_seek=False):
     elif any(r.kind in {"sel", "object_id", "namespace", "contains", "nested_candidates"} for r in query.restrictions):
         if scan_admission is not None:
             scan_admission()
-    return family, " AND ".join(terms) or "1", tuple(params), "store_discovery_fact" if relations else None
+    seek = ("store_discovery_fact" if relations else "store_discovery_order"
+            if any(r.kind == "exact_object_projection" for r in query.restrictions) else None)
+    return family, " AND ".join(terms) or "1", tuple(params), seek
 
 
 def _store_discovery_page_sql(plan, *, after=None, page_size, object_hints=False):

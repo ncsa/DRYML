@@ -2020,6 +2020,16 @@ class IdentityQuery:
         query = self._with_refresh_scope(scope) if kind in {"stored", "alias", "metadata"} else self
         return replace(query, restrictions=(*self.restrictions, _V3Restriction(kind, value, scope)))
 
+    def _exact_object_projection(self, target):
+        """Seek holder candidates without turning an exact graph into a selector.
+
+        The discovery digest of the projected graph supplies an existing indexed
+        bucket, not equality or membership proof. The ordinary source consumer
+        still authenticates contributions and compares the complete projection,
+        including missing identities, edge roles and sharing, on every candidate.
+        """
+        return self.object_refs()._append("exact_object_projection", target.object_view())
+
     def _with_refresh_scope(self, scope):
         """Attach a newly declared authority scope without widening producer bindings."""
         if self.refresh_policy is not True or scope is None:
@@ -2612,6 +2622,9 @@ class IdentityQuery:
             )
         if restriction.kind == "source":
             return self._source_evidence(restriction.value) in evidence.sources
+        if restriction.kind == "exact_object_projection":
+            from ..node import Node
+            return isinstance(value, Node) and value.graph_equal(restriction.value)
         if restriction.kind == "sel":
             selector = restriction.value
             if restriction.prepared is not None:

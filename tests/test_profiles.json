@@ -471,8 +471,15 @@
           ]
         },
         "tests/core/test_repo_metadata.py": {
-          "rationale": "Retain metadata CRUD/value semantics, multistore conflict handling, invalid authority rejection, directory and Zip behavior, and fork copying; exhaustive mode covers repeated save-wrapper and closure shapes.",
+          "rationale": "Retain exact projection holder membership, bounded seeks, deep-graph independence, no-index/recovery/cut behavior, metadata CRUD/value semantics, multistore conflicts, invalid authority rejection, directory/Zip behavior and fork copying; exhaustive mode covers repeated save-wrapper and additional closure shapes.",
           "functions": [
+            "test_shallow_array_metadata_query_ignores_unrelated_graph_depth",
+            "test_unidentified_metadata_holder_requires_exact_projection",
+            "test_stateless_metadata_holders_include_materializing_and_ref_closure",
+            "test_metadata_membership_seeks_only_exact_projection_bucket",
+            "test_metadata_membership_digest_collisions_do_not_prove_projection_equality",
+            "test_metadata_membership_preserves_index_recovery_and_source_cut_policy",
+            "test_unidentified_metadata_multistore_holders_keep_scope_and_conflicts",
             "test_current_metadata_crud_is_scope_local_and_nonmaterializing",
             "test_absent_empty_and_null_round_trip_and_capture_once",
             "test_metadata_multi_store_conflicts_are_order_independent",

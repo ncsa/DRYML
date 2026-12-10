@@ -38,6 +38,227 @@ class MetadataContainer(Object):
         self.reference = reference
 
 
+class MetadataWrapper(Object):
+    """Stateless wrapper used to put unrelated deep graphs in a metadata scope."""
+
+    def __init__(self, child):
+        self.child = child
+
+
+@pytest.mark.timeout(60)
+def test_shallow_array_metadata_query_ignores_unrelated_graph_depth(tmp_path):
+    from dryml.core import Definition, field
+    from dryml.numpy import NumpyArray
+
+    store = DirStore(tmp_path / "store", query_index="sqlite")
+    repo = Repo(store)
+    try:
+        selected = repo.save_object(
+            NumpyArray((2, 3), "float32", repo=repo),
+            annotations=SaveAnnotations(object={
+                "name": "sdf_probe_points_v1", "role": "sdf_probe_points",
+                "scale": 1.5, "method": "uniform",
+            }),
+        )
+        unrelated = Definition(MetadataWrapper, "leaf").concretize()
+        for _ in range(12):
+            unrelated = Definition(MetadataWrapper, unrelated).concretize()
+        store.publish_node(unrelated, kind="saved")
+        assert unrelated.object_id is None
+
+        result = (
+            repo.query().saved().stored()
+            .sel(Definition(NumpyArray, shape=(2, 3), dtype="float32"))
+            .where(field("object", "name").eq("sdf_probe_points_v1"))
+            .where(field("object", "role").eq("sdf_probe_points"))
+            .where(field("object", "scale").eq(1.5))
+            .where(field("object", "method").eq("uniform"))
+            .one_or_none()
+        )
+        assert result is not None
+        assert result.graph_equal(selected)
+    finally:
+        repo.close(flush=False)
+
+
+@pytest.mark.parametrize("query_index", ("sqlite", "none"))
+def test_unidentified_metadata_holder_requires_exact_projection(tmp_path, query_index):
+    from dryml.core import Definition, ObjectId
+
+    store = DirStore(tmp_path / "store", query_index=query_index)
+    repo = Repo(store)
+    try:
+        child = Definition(MetadataValue, 1).concretize().with_identity(ObjectId())
+        member = Definition(MetadataWrapper, child).concretize()
+        store.publish_node(member)
+        assert member.object_id is None
+        assert store._holds_node_metadata(member, "current_object")
+        assert store._holds_node_metadata(member, "lineage")
+        unpinned = Definition(MetadataWrapper, Definition(MetadataValue, 1)).concretize()
+        assert not member.object_projection_equal(unpinned)
+        assert not store._holds_node_metadata(unpinned, "current_object")
+        with pytest.raises(KeyError):
+            repo.get_metadata(unpinned)
+    finally:
+        repo.close(flush=False)
+
+
+@pytest.mark.parametrize("query_index", ("sqlite", "none"))
+def test_stateless_metadata_holders_include_materializing_and_ref_closure(tmp_path, query_index):
+    from dryml.core import Definition
+
+    store = DirStore(tmp_path / "store", query_index=query_index)
+    repo = Repo(store)
+    try:
+        owned = Definition(MetadataWrapper, "owned").concretize()
+        referenced = Definition(MetadataWrapper, "reference").concretize()
+        root = Definition(
+            MetadataContainer, [owned, owned], DefLink.finalized(EdgeKind.REF, referenced),
+        ).concretize()
+        store.publish_node(root, kind="saved")
+        for target in (root, owned, referenced):
+            repo.set_metadata(target, {"member": True})
+            assert repo.get_metadata(target) == {"member": True}
+            assert repo.get_lineage_metadata(target).creation_status == "unknown"
+        absent = Definition(MetadataWrapper, "absent").concretize()
+        assert not store._holds_node_metadata(absent)
+    finally:
+        repo.close(flush=False)
+
+
+def test_metadata_membership_seeks_only_exact_projection_bucket(tmp_path, monkeypatch):
+    from dryml.core import Definition
+    from dryml.core.query import authority, source
+    from dryml.core.query.sqlite import lowering
+
+    store = DirStore(tmp_path / "store", query_index="sqlite")
+    try:
+        target = Definition(MetadataWrapper, "selected").concretize()
+        selected = store.publish_node(target, kind="saved")
+        for index in range(8):
+            store.publish_node(Definition(MetadataWrapper, index).concretize(), kind="saved")
+        plans, blocks = [], []
+        original_sql, original_root = lowering._store_discovery_page_sql, source._NodePage.root
+
+        def sql(plan, **kwargs):
+            result = original_sql(plan, **kwargs)
+            plans.append(result)
+            return result
+
+        def root(page, selected_store, record):
+            blocks.append(record.block_digest)
+            return original_root(page, selected_store, record)
+
+        monkeypatch.setattr(lowering, "_store_discovery_page_sql", sql)
+        monkeypatch.setattr(source._NodePage, "root", root)
+        monkeypatch.setattr(authority, "capture_store_projection",
+                            lambda *a, **k: pytest.fail("ready membership inventoried the Store"))
+        assert store._holds_node_metadata(target)
+        assert blocks == [selected.block_digest]
+        con = store.open_query_index()._connections.connection(readonly=True)
+        assert plans
+        for statement, parameters in plans:
+            details = [row[3] for row in con.execute("EXPLAIN QUERY PLAN " + statement, parameters)]
+            assert any("SEARCH p USING INDEX store_discovery_order" in detail
+                       and "<expr>=? AND <expr>=?" in detail for detail in details)
+            assert "WITH RECURSIVE" not in statement
+    finally:
+        store.close()
+
+
+def test_metadata_membership_digest_collisions_do_not_prove_projection_equality(tmp_path, monkeypatch):
+    from dryml.core import Definition
+    from dryml.core.node_prepare import NodePreparation
+
+    original = NodePreparation.digest
+
+    def collision(prepared, node, *, domain="dryml-node-graph/v1"):
+        return "0" * 64 if domain == "dryml-node-graph/v1" else original(prepared, node, domain=domain)
+
+    monkeypatch.setattr(NodePreparation, "digest", collision)
+    store = DirStore(tmp_path / "store", query_index="sqlite")
+    try:
+        leaf = Definition(MetadataWrapper, "leaf").concretize()
+        shared = Definition(MetadataWrapper, [leaf, leaf]).concretize()
+        separate = Definition(MetadataWrapper, [
+            Definition(MetadataWrapper, "leaf"), Definition(MetadataWrapper, "leaf"),
+        ]).concretize()
+        different_role = Definition(MetadataWrapper, [
+            leaf, DefLink.finalized(EdgeKind.REF, leaf),
+        ]).concretize()
+        store.publish_node(shared, kind="saved")
+        assert store._holds_node_metadata(shared)
+        assert not store._holds_node_metadata(separate)
+        assert not store._holds_node_metadata(different_role)
+        assert not store._holds_node_metadata(Definition(MetadataWrapper, "absent").concretize())
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("damage", ("dirty", "missing"))
+def test_metadata_membership_preserves_index_recovery_and_source_cut_policy(tmp_path, monkeypatch, damage):
+    from dryml.core import Definition
+    from dryml.core.query import source
+    from dryml.core.query.model import QueryIndexDirty, QueryIndexUnavailable
+
+    store = DirStore(tmp_path / "store", query_index="sqlite")
+    try:
+        target = Definition(MetadataWrapper, "selected").concretize()
+        record = store.publish_node(target, kind="saved")
+        index = store.open_query_index()
+        if damage == "dirty":
+            index._mark_dirty()
+        else:
+            index._connections.close_all_current_process()
+            index.path.unlink()
+        query = store.query()._exact_object_projection(target)
+        with pytest.raises((QueryIndexDirty, QueryIndexUnavailable)):
+            query.refresh(False).exists()
+        assert index.status().state == damage
+        assert store._holds_node_metadata(target)
+        assert index.status().state == "ready"
+
+        original = source._NodePage.discovery_value
+        withdrawn = []
+
+        def withdraw_after_decode(page, selected_store, header, item):
+            result = original(page, selected_store, header, item)
+            if not withdrawn:
+                withdrawn.append(True)
+                store.withdraw_node(record.digest, kind="saved")
+            return result
+
+        monkeypatch.setattr(source._NodePage, "discovery_value", withdraw_after_decode)
+        assert not store._holds_node_metadata(target)
+        assert withdrawn == [True]
+    finally:
+        store.close()
+
+
+def test_unidentified_metadata_multistore_holders_keep_scope_and_conflicts(tmp_path):
+    from dryml.core import Definition
+
+    first, second, absent = (DirStore(tmp_path / name) for name in ("first", "second", "absent"))
+    repo = Repo([first, second, absent])
+    try:
+        absent.open_query_index()
+        target = Definition(MetadataWrapper, "selected").concretize()
+        first.publish_node(target, kind="saved")
+        second.publish_node(target, kind="saved")
+        repo.set_metadata(target, {"scope": "first"}, store=first)
+        repo.set_metadata(target, {"scope": "second"}, store=second)
+        with pytest.raises(KeyError):
+            repo.get_metadata(target, store=absent)
+        with pytest.raises(MetadataConflictError):
+            repo.get_metadata(target)
+        assert repo.get_metadata(target, store=first) == {"scope": "first"}
+        assert repo.get_metadata(target, store=second) == {"scope": "second"}
+        assert first.query().object_refs().stored(scope=second).one().graph_equal(target)
+        assert first.query().object_refs().stored(scope=absent).count() == 0
+    finally:
+        repo.close(flush=False)
+
+
 def test_current_metadata_crud_is_scope_local_and_nonmaterializing(tmp_path, monkeypatch):
     store = DirStore(tmp_path / "store")
     repo = Repo(store)
@@ -181,6 +402,9 @@ def test_nested_materializing_object_ref_is_a_metadata_holder_in_closure(tmp_pat
 
     assert projected.at(alias_path) is target
     assert store.read_node(state.at(child_path).exact_digest(), kind="saved") is None
+    repo.set_metadata(state, {"mixed": True}, scope="object")
+    assert repo.get_metadata(projected) == {"mixed": True}
+    assert repo.get_lineage_metadata(projected).creation_status == "unknown"
     repo.set_metadata(target, {"nested": ["shared"]})
     assert repo.get_metadata(target) == {"nested": ["shared"]}
     assert repo.get_lineage_metadata(target).object_ref.graph_equal(target)

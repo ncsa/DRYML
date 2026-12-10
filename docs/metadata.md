@@ -58,6 +58,18 @@ Current `Store.read_metadata(node, scope="object" | "state")` overrides remain
 authoritative; their read failures are query failures, not missing fields.
 Repeated object projections share one holder read per detached cut.
 
+An object projection without a root `ObjectId` is eligible only when an exact
+projection occurs in the Store's published closure, including materializing and
+Ref edges. Holder lookup is not structural selector matching: absent identities,
+link roles and graph sharing remain exact. Ready SQLite coverage seeks the
+existing object-projection digest bucket and validates its authoritative
+contributions and complete graph equality; a digest match alone is not proof.
+This avoids structurally compiling unrelated deep graphs during a shallow metadata
+query. Disabled indexes use the existing authoritative scan fallback, and
+unavailable or dirty indexes retain their normal refresh/refusal policy. Requested
+metadata scopes are still validated before candidate narrowing; general deep
+structural selectors are not changed.
+
 A published saved root requires its captured-metadata record. A missing record
 is incomplete authority, not unknown lineage or an absent-field match. Exact
 loads check current full-key, creation, payload, declaration and capture evidence

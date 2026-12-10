@@ -1308,9 +1308,9 @@ def iter_node_query(query, capture, stores, *, admit=True):
             return True
         # A stateless aggregate has no root ObjectId anchor. Its object projection
         # must instead have a real contributing root in the selected source; a
-        # nested selective query shares this terminal's controls/admission budget.
+        # nested exact lookup shares this terminal's controls/admission budget.
         from .query import IdentityQuery
-        nested = IdentityQuery.from_store(selected).object_refs().sel(value.object_view())
+        nested = IdentityQuery.from_store(selected)._exact_object_projection(value)
         stream = iter_node_query(nested, capture, (selected,), admit=False)
         try:
             return next(stream, None) is not None

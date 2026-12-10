@@ -180,6 +180,18 @@ collect-then-project; explicit domains, state-sensitive selection, bounds and
 composed sources retain that original ordering. This is terminal planning, not a
 change to the source domain or saved-Node matching contract.
 
+Unidentified object-metadata holders use exact object-projection membership rather
+than structural selector lowering. Discovery's `object_ref` rows already carry
+the projected graph's ordinary Node `digest`; the existing
+`store_discovery_order` kind/digest prefix supplies a selective seek. The separate
+named-view `object_digest` field is not used as an indexed access path. Candidates
+retain ordinary source-membership, authenticated root/block, closure reachability,
+declaration and final-cut checks, followed by complete projected graph equality
+including aliases, missing identities and edge roles. Digest collisions cannot
+prove membership. This uses current schema/coverage and the same no-index fallback
+and missing/dirty-index policy, without relaxing scope-wide metadata validation or
+changing general structural selector planning.
+
 All discovery families, guards and seek indexes participate in readiness, including
 empty/count queries. Exact residuals and direct authority validate acceptance.
 Legacy Query V3 read views and
