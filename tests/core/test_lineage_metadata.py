@@ -58,9 +58,52 @@ def test_exact_identity_replaces_provisional_lineage_facts_before_capture(tmp_pa
     lineages = capture_lineages(build_save_plan(repo, restored))
     assert restored.object_id == expected.object_id
     assert lineages[GraphPath()].created_at == known
+    root = LineageRoot(restored, repo=repo)
+    child_path = GraphPath((Parameter("child"),))
+    assert capture_lineages(build_save_plan(repo, root))[child_path].created_at == known
 
     apply_node_identities(restored, expected)
     assert capture_lineages(build_save_plan(repo, restored))[GraphPath()].creation_status == "unknown"
+    unknown_root = LineageRoot([restored], repo=repo)
+    unknown_path = GraphPath((Parameter("child"), Index(0)))
+    assert capture_lineages(build_save_plan(repo, unknown_root))[unknown_path].creation_status == "unknown"
+
+
+@pytest.mark.parametrize("fact", ("known", "unknown"))
+def test_parent_composition_preserves_attached_lineage_over_allocation_candidate(tmp_path, fact):
+    """Rebinding preserves known and explicitly unknown facts for the same identity."""
+    from dryml.core.snapshot_capture import install_lineage_fact
+
+    repo = Repo(DirStore(tmp_path / "store"))
+    child = LineageLeaf("value", repo=repo)
+    created_at = datetime(2024, 1, 2, tzinfo=timezone.utc) if fact == "known" else None
+    install_lineage_fact(child, child.object_id, created_at)
+    assert repo._lineage_candidates[child.object_id] != created_at
+
+    root = LineageRoot(child, repo=repo)
+    lineage = capture_lineages(build_save_plan(repo, root))[GraphPath((Parameter("child"),))]
+
+    assert lineage.created_at == created_at
+    assert lineage.creation_status == fact
+
+
+@pytest.mark.parametrize("fact_marker", ("missing", "different_identity"))
+def test_parent_composition_does_not_reuse_unattached_or_foreign_identity_lineage(
+        tmp_path, monkeypatch, fact_marker):
+    """Only facts attached to the current ObjectId outrank its allocation candidate."""
+    repo = Repo(DirStore(tmp_path / "store"))
+    child = LineageLeaf("value", repo=repo)
+    expected = repo._lineage_candidates[child.object_id]
+    monkeypatch.setattr(child, "_lineage_created_at", datetime(2024, 1, 2, tzinfo=timezone.utc))
+    if fact_marker == "missing":
+        monkeypatch.delattr(child, "_lineage_fact_object_id")
+    else:
+        monkeypatch.setattr(child, "_lineage_fact_object_id", ObjectId())
+
+    root = LineageRoot(child, repo=repo)
+    lineage = capture_lineages(build_save_plan(repo, root))[GraphPath((Parameter("child"),))]
+
+    assert lineage.created_at == expected
 
 
 @pytest.mark.usefixtures("fixed_snapshot_environment")

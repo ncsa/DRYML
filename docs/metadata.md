@@ -50,6 +50,20 @@ Stateless saved graphs require explicit state scope because their saved and
 object-projection graph content can be equal. Invalid scopes fail before mutation.
 Scope and holder authority are never inferred from a pure content-cache hit.
 
+## Runtime Lineage Continuity
+
+Exact loads restore creation evidence onto each live ObjectId. Composing that
+loaded object into another Object, Dataset, or Experiment preserves its attached
+fact, including explicitly unknown evidence. The new parent's Repo need not have
+allocated that dependency's identity. Process-local allocation candidates are a
+fallback when no fact is attached to the current ObjectId, not an authority that
+retimestamps loaded objects. Facts attached to a different identity are not
+inherited, and newly allocated identities still receive their own creation time.
+
+Exact-load and managed-checkpoint validation continue to reject genuine conflicts
+between selected persisted evidence and live identity facts. No index rebuild or
+persistent-format migration is required for lineage continuity.
+
 ## Current Reader and Query Qualification
 
 Store-4 metadata queries capture requested scopes and validate all eligible

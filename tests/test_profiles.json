@@ -134,9 +134,10 @@
           ]
         },
         "tests/managed/test_checkpoint.py": {
-          "rationale": "Retain one checkpoint association, stateless completion and pre-hook projection validation; independent grant, unordered witness and cancellation products remain exhaustive.",
+          "rationale": "Retain checkpoint association, reopened-child lineage through composition/finalization, stateless completion and pre-hook projection validation; independent grant, unordered witness and cancellation products remain exhaustive.",
           "functions": [
             "test_checkpoint_saves_exact_intermediate_state_and_associates_it",
+            "test_checkpoint_finalizes_parent_composed_from_reopened_child",
             "test_empty_stateless_graph_is_a_valid_checkpoint_and_final",
             "test_wrong_original_projection_is_rejected_before_hooks",
             "test_context_rejects_foreign_and_retired_use_without_retiring_owner"

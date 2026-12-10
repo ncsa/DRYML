@@ -30,6 +30,45 @@ def test_checkpoint_saves_exact_intermediate_state_and_associates_it(tmp_path):
     assert control.state_repo.load(first, cache="none").value == 1
 
 
+def test_checkpoint_finalizes_parent_composed_from_reopened_child(tmp_path):
+    """A loaded child's retained lineage survives composition and final checkpoint."""
+    from dryml.core import Repo
+    from dryml.core.store.dir import DirStore
+    from dryml.core.utils.graph.path import GraphPath
+
+    class Parent(Value):
+        """Minimal managed receiver retaining a previously saved child."""
+
+        def __init__(self, child):
+            self.child = child
+            self.value = 0
+
+    control, child = setup(tmp_path)
+    writer = control.state_repo
+    seed = writer.save(child)
+    created_at = writer.get_snapshot_metadata(seed).lineages[GraphPath()].created_at
+    reader = Repo(DirStore.open_existing(control.control_store.base_dir, query_index="none"))
+    try:
+        loaded = reader.load_state_ref(seed, reuse_live="never")
+        live = Parent(loaded, repo=reader)
+
+        def body(obj, ctx):
+            obj.child.value = 1
+            ctx.final_state(ctx.checkpoint())
+
+        Parent.action = body
+        result = live.run(managed=ManagedConfig(state_repo=reader))
+
+        assert result.final_state_ref is not None
+        restored = reader.load_state_ref(result.final_state_ref, reuse_live="never")
+        assert restored.child.value == 1
+        assert restored.child._lineage_created_at == created_at
+        assert live.run.status(state_repo=reader).final.graph_equal(result.final_state_ref)
+    finally:
+        reader.close(flush=False)
+        writer.close(flush=False)
+
+
 def test_partial_explicit_state_reuse_captures_remaining_nodes_once(tmp_path):
     from dryml.core import Repo
     from dryml.core.store.dir import DirStore

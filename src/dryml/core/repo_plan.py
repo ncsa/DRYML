@@ -585,7 +585,11 @@ def attach_runtime_binding(
     Side Effects:
         Stores immutable construction bindings, defensive runtime projections,
         scope, Node identity metadata, and the current Store affinity on
-        ``obj``. No user attributes are inspected.
+        ``obj``. Retains attached creation facts for unchanged dependency
+        ObjectIds, including explicitly unknown facts. Allocation candidates
+        supply lineage only when no fact is attached to the current identity;
+        facts for other identities are not carried forward. No user attributes
+        are inspected.
     """
 
     from .canonical import from_canonical
@@ -636,6 +640,8 @@ def attach_runtime_binding(
             object_id = ObjectId()
             bound._object_id = object_id
             created_at = repo._record_lineage_candidate(object_id)
+        elif getattr(bound, "_lineage_fact_object_id", None) == object_id:
+            created_at = getattr(bound, "_lineage_created_at", None)
         else:
             created_at = repo._lineage_candidates.get(object_id)
         from .snapshot_capture import install_lineage_fact

@@ -854,10 +854,14 @@ def test_exact_load_reinstalls_persisted_lineage_before_later_save(tmp_path):
     assert expected is not None
     reopened = Repo(DirStore.open_existing(store.base_dir))
     loaded = reopened.load_state_ref(state, reuse_live="never")
+    parent = EvidenceRoot(loaded, repo=reopened)
+    assert loaded._lineage_created_at == expected
     loaded.value = 2
     changed = reopened.save_object(loaded)
     assert changed != state
     assert reopened.get_snapshot_metadata(changed).lineages[GraphPath()].created_at == expected
+    enclosing = reopened.save_object(parent)
+    assert reopened.load_state_ref(enclosing, reuse_live="never").child.value == 2
 
 
 def test_exact_load_rejects_conflicting_replica_evidence_before_construction(tmp_path):
