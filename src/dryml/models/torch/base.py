@@ -24,7 +24,6 @@ from dryml.models.train_spec import (
     _validate_early_stopping_config,
 )
 from dryml.models.utils import (
-    finite_dataset_len,
     record_train_update,
     require_supervised_dataset,
     TrainingPreparation,
@@ -472,6 +471,11 @@ class Training(TrainFunction):
     mean-reduced loss update records actual examples and the next batch before a
     callback runs; a retained epoch target distinguishes resume from a fresh
     later invocation.
+
+    ``verbose=1`` renders a separate bar per epoch with running batch-mean loss
+    and completed-epoch metrics. Totals use the current view's exact count or
+    labeled upper bound; otherwise a prior complete epoch supplies a labeled
+    estimate. ``verbose=0`` is silent; larger values print epoch summaries.
     """
 
     def __init__(
@@ -609,7 +613,6 @@ class Training(TrainFunction):
         metrics = self._metric_objects(exp)
         losses = []
         steps = 0
-        steps_per_epoch = finite_dataset_len(train_data)
         start_epoch = exp.state.epoch
         fresh_target = exp.state.target_epoch is None
         initial_step = exp.state.step
@@ -618,8 +621,9 @@ class Training(TrainFunction):
             exp.model.prep_eval()
             exp.state.finish_invocation(target_epoch, accept_shortened=True)
             return []
-        total_steps = None if steps_per_epoch is None else int(steps_per_epoch) * self.epochs
-        progress = TrainingProgress(total=total_steps, verbose=self.verbose, desc="Torch training")
+        progress = TrainingProgress(verbose=self.verbose, desc="Torch training", per_epoch=True)
+        show_batch_progress = int(self.verbose) == 1
+        observed_epoch_steps = None
         selected_model = model_invoker = None
 
         try:
@@ -638,6 +642,23 @@ class Training(TrainFunction):
 
                 cursor = iter_training_batches(view, self.training_preparation) if view is not None else None
                 resume_batch = view.position if view is not None else 1
+                if view is not None:
+                    if view.cardinality.is_finite:
+                        epoch_total = resume_batch + view.cardinality.require_finite()
+                        total_kind = "exact"
+                    elif view.max_elements is not None:
+                        epoch_total = resume_batch + view.max_elements
+                        total_kind = "bound"
+                    else:
+                        epoch_total = (
+                            max(resume_batch, observed_epoch_steps)
+                            if observed_epoch_steps is not None else None
+                        )
+                        total_kind = "estimate"
+                    progress.epoch_start(
+                        epoch + 1, epochs=target_epoch, total=epoch_total,
+                        initial=resume_batch, total_kind=total_kind,
+                    )
                 with cursor if cursor is not None else nullcontext():
                     while cursor is not None:
                         try:
@@ -697,7 +718,10 @@ class Training(TrainFunction):
                         epoch_steps += 1
                         steps += 1
 
-                        progress.update(1, step_metrics)
+                        if show_batch_progress:
+                            display_metrics = {name: value for name, value in step_metrics.items() if name != "loss"}
+                            display_metrics["loss (resumed)" if resume_batch else "loss"] = epoch_loss / epoch_steps
+                            progress.update(1, display_metrics)
                         _notify_host_observers(observer_session, {
                             "event": "train_batch_end",
                             "epoch": epoch,
@@ -713,6 +737,7 @@ class Training(TrainFunction):
                 # A resumed suffix cannot truthfully represent a full epoch mean.
                 epoch_metrics = {"loss": epoch_loss / epoch_steps} if epoch_steps and not resume_batch else {}
                 if not resume_batch:
+                    observed_epoch_steps = epoch_steps
                     epoch_metrics.update(_metric_results(metrics))
                     for name, total in metric_totals.items():
                         epoch_metrics.setdefault(name, total / metric_counts[name])

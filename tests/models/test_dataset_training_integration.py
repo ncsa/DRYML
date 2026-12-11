@@ -562,6 +562,8 @@ def test_dataset_continuation_native_unknown_eof_postlude_reload(backend, tmp_pa
     class Progress:
         def __init__(self, **kwargs):
             pass
+        def epoch_start(self, *a, **k):
+            pass
         def update(self, *a, **k):
             pass
         def close(self):

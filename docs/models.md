@@ -457,6 +457,31 @@ normally without DRYML safe-point callbacks; callbacks require a declared finite
 deterministic batch count, and infinite streams require an explicit finite bound
 before training starts.
 
+### Torch Training Progress
+
+Torch `Training` and `EarlyStoppingTraining` use `verbose=1` by default. Each
+logical Dataset epoch gets a separate `tqdm.auto` bar labeled `Epoch n/N`.
+Counts are **training batches**, not examples. The bar displays running
+batch-mean loss and finishes with completed-epoch metrics, including validation
+metrics when configured. This preserves the trainer's existing unweighted mean
+of batch losses; it is not an example-weighted mean for uneven batches.
+
+Totals come from the current `EpochView`, not the flattened Dataset length.
+Exact view cardinality gives an exact total. A known upper bound (for example,
+`Epoch` over an unknown-length generator) is labeled **up to**. If neither is
+known, the first epoch has no total; a later epoch uses the last fully observed
+epoch's batch count as an **estimate**. Counts are learned within one invocation,
+not persisted, and never limit iteration. Completed bars use the actual observed
+count, including short final sections.
+
+Interrupted bars close without being marked complete. Resumed bars include
+previously accepted batches in their counter, but their running loss is labeled
+`loss (resumed)` because it covers only the newly processed suffix. This display
+does not change accepted-update accounting, callbacks, or checkpoint semantics.
+`verbose=0` is silent; values greater than one print one summary per completed
+epoch. If tqdm is unavailable, `verbose=1` also falls back to summaries.
+TensorFlow and JAX progress behavior is unchanged.
+
 ### Managed Early Stopping
 
 Keras `BasicEarlyStoppingTraining` and Torch/JAX `EarlyStoppingTraining` are saved

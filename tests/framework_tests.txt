@@ -10,6 +10,7 @@ tests/models/test_jax_persistence.py
 tests/models/test_jax_early_stopping.py
 tests/models/test_tf_training.py
 tests/models/test_torch_training.py
+tests/models/test_training_progress.py
 tests/models/test_keras_input_continuation.py
 tests/models/test_dataset_training_integration.py::test_dataset_continuation_native_sections_share_one_source
 tests/models/test_dataset_training_integration.py::test_dataset_continuation_native_checkpoint_suffix

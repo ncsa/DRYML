@@ -835,6 +835,9 @@ def test_torch_final_callback_resume_runs_one_validation_postlude_without_an_upd
         def __init__(self, **kwargs):
             del kwargs
 
+        def epoch_start(self, *args, **kwargs):
+            pass
+
         def update(self, *args, **kwargs):
             del args, kwargs
 
@@ -923,6 +926,9 @@ def test_torch_unknown_stream_retains_validation_metrics_across_progress_retry(m
         def __init__(self, **kwargs):
             del kwargs
 
+        def epoch_start(self, *args, **kwargs):
+            pass
+
         def update(self, *args, **kwargs):
             del args, kwargs
 
@@ -968,6 +974,9 @@ def test_torch_validation_loss_weights_a_short_final_batch_by_examples(monkeypat
 
         def __init__(self, **kwargs):
             del kwargs
+
+        def epoch_start(self, *args, **kwargs):
+            pass
 
         def update(self, *args, **kwargs):
             del args, kwargs
@@ -1303,6 +1312,9 @@ def test_torch_early_stopping_postlude_resume_retains_one_decision(monkeypatch, 
 
         def __init__(self, **kwargs):
             del kwargs
+
+        def epoch_start(self, *args, **kwargs):
+            pass
 
         def update(self, *args, **kwargs):
             del args, kwargs
